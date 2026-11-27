@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Каньйон Воїнів</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="lobby-screen" class="lobby-screen">
+    <div id="mode-select-view" class="lobby-card">
+      <h1>Каньйон Воїнів</h1>
+      <p class="lobby-subtitle">Оберіть режим гри</p>
+      <div class="lobby-actions">
+        <button id="play-local-btn" class="lobby-btn primary" type="button">Грати на 1 комп'ютері</button>
+        <button id="play-online-1v1-btn" class="lobby-btn secondary" type="button">Онлайн 1vs1</button>
+        <button id="play-online-1v3-btn" class="lobby-btn ffa" type="button">Онлайн 1vs3</button>
+      </div>
+    </div>
+
+    <div id="online-hub-view" class="lobby-card hidden">
+      <div class="hub-header">
+        <h2 id="hub-title">Онлайн-хаб</h2>
+        <button id="back-to-menu-btn" class="mini-btn" type="button">Назад</button>
+      </div>
+
+      <div id="name-entry-box" class="name-entry-box">
+        <label id="name-input-label" for="player-name-input">Введіть ім'я:</label>
+        <div class="name-input-row">
+          <input id="player-name-input" type="text" maxlength="20" placeholder="Введіть ім'я..." />
+          <button id="confirm-name-btn" class="lobby-btn ok-btn" type="button">ОК</button>
+        </div>
+      </div>
+
+      <div id="hub-players" class="hub-players"></div>
+
+      <div class="hub-footer-actions">
+        <button id="copy-invite-btn" class="lobby-btn copy-btn" type="button">Скопіювати посилання</button>
+        <span id="copy-feedback" class="copy-feedback"></span>
+      </div>
+
+      <button id="start-online-game-btn" class="lobby-btn start-btn" type="button" disabled>Грати</button>
+    </div>
+  </div>
+
+  <div id="app" class="hidden">
+    <header id="top-hud">
+      <div id="timer-box">Крок: <span id="timer-val">60</span>с</div>
+      <div id="turn-info">Крок #1</div>
+      <div id="top-right-controls">
+        <div id="selected-unit-hud">Даблклік ЛКМ по воїну для вибору</div>
+        <button id="music-toggle-btn" type="button">Музика: ВКЛ</button>
+      </div>
+    </header>
+
+    <aside id="left-hud" class="side-hud">
+      <div id="left-top-panel" class="player-panel"></div>
+      <div id="left-bottom-panel" class="player-panel"></div>
+    </aside>
+
+    <main id="game-wrap">
+      <canvas id="game-canvas"></canvas>
+      <div id="pause-overlay" class="hidden">Передача кроку...</div>
+      <div id="mode-hint">Стрілки: камера | Даблклік ЛКМ: обрати воїна або діяти | Лук: 1-й клік по ворогу — конус, 2-й — постріл</div>
+      <div id="game-over-banner" class="hidden">
+        <h2 id="winner-text"></h2>
+        <button id="restart-btn" type="button">Грати знову</button>
+      </div>
+    </main>
+
+    <aside id="right-hud" class="side-hud">
+      <div id="right-top-panel" class="player-panel"></div>
+      <div id="right-bottom-panel" class="player-panel"></div>
+    </aside>
+
+    <footer id="bottom-hud">
+      <div id="shop-status">Магазин ВІДКРИТО</div>
+      <div id="shop-items"></div>
+      <button id="end-turn-btn" type="button">Завершити крок</button>
+    </footer>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
