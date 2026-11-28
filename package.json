@@ -1,5 +1,11 @@
 {
-  "name": "canyon-server",
+  "name": "canyon-warriors-ws",
+  "version": "1.0.0",
+  "description": "WebSocket relay server for Canyon Warriors",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
   "dependencies": {
     "ws": "^8.18.0"
   }
