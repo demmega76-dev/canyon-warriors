@@ -1,6 +1,5 @@
 const MAP_W = 75;
 const MAP_H = 30;
-// Наближено ~на 7–8% порівняно з 37x21
 const VIEW_W = 34;
 const VIEW_H = 19;
 const TURN_SECONDS = 60;
@@ -113,11 +112,24 @@ const CASTLES_1V3 = {
   green: { x: MAP_W - 7, y: MAP_H - 7, size: 5 }
 };
 
+const PEER_CONFIG = {
+  config: {
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:stun1.l.google.com:19302" },
+      { urls: "stun:stun2.l.google.com:19302" }
+    ]
+  }
+};
+
 const lobbyState = {
-  mode: "local", // "local" | "online_1v1" | "online_1v3"
+  mode: "local",
+  isHost: false,
   roomId: null,
   hubName: "",
   role: "blue",
+  myName: "",
+  myNameConfirmed: false,
   names: { blue: null, red: null, yellow: null, green: null },
   gameStarted: false
 };
@@ -125,6 +137,7 @@ const lobbyState = {
 let hubChannel = null;
 let peerInstance = null;
 let hostConn = null;
+let guestRetryTimer = null;
 const guestConns = new Map();
 let state = {};
 const keysDown = new Set();
@@ -254,6 +267,12 @@ function getActiveCastles() {
 
 function isOnlineMode() {
   return lobbyState.mode === "online_1v1" || lobbyState.mode === "online_1v3";
+}
+
+function canControlCurrentTurn() {
+  if (!state || state.winner || state.isTransitioning) return false;
+  if (!isOnlineMode()) return true;
+  return state.currentTeam === lobbyState.role;
 }
 
 function getMyCamera() {
@@ -410,6 +429,7 @@ function serializeGameState() {
 
 function applyGameStateFromNetwork(payload) {
   if (!payload || !payload.gridRows) return;
+  const wasStarted = lobbyState.gameStarted;
   if (payload.mode) lobbyState.mode = payload.mode;
   if (payload.hubName) lobbyState.hubName = payload.hubName;
   if (payload.names) lobbyState.names = { ...lobbyState.names, ...payload.names };
@@ -456,10 +476,14 @@ function applyGameStateFromNetwork(payload) {
     cameras: prevCams
   };
 
-  if (!lobbyState.gameStarted) {
+  if (!wasStarted) {
     lobbyState.gameStarted = true;
     document.getElementById("lobby-screen").classList.add("hidden");
     document.getElementById("app").classList.remove("hidden");
+    const myFirstUnit = state.units.find(u => u.owner === lobbyState.role && u.hp > 0);
+    if (myFirstUnit) {
+      setMyCamera(myFirstUnit.x - Math.floor(VIEW_W / 2), myFirstUnit.y - Math.floor(VIEW_H / 2));
+    }
   }
 
   document.getElementById("pause-overlay").classList.toggle("hidden", !state.isTransitioning);
@@ -647,7 +671,7 @@ function collectGoldIfPresent(unit) {
 }
 
 function isShopOpen() {
-  return !state.winner && !state.isTransitioning;
+  return !state.winner && !state.isTransitioning && canControlCurrentTurn();
 }
 
 function buyItemForSelected(itemId) {
@@ -670,7 +694,7 @@ function buyItemForSelected(itemId) {
 }
 
 function destroyEquippedItem(unitId, slot) {
-  if (state.winner || state.isTransitioning) return;
+  if (!canControlCurrentTurn()) return;
   const unit = state.units.find(u => u.id === unitId);
   if (!unit || unit.hp <= 0 || unit.owner !== state.currentTeam) return;
   if (slot === "weapon") {
@@ -741,7 +765,6 @@ function fireBowAt(attacker, target) {
   const directAngle = Math.atan2(dy, dx);
 
   sfx.bow();
-  // У лука нескінченні постріли — лічильник не витрачається
 
   if (dist > 12) {
     const ratio = 12 / dist;
@@ -960,7 +983,7 @@ function markUnitActed(unit) {
   if (ownLiving.length > 0 && ownLiving.every(u => u.actedThisTurn)) {
     renderAll();
     broadcastGameState();
-    scheduleStepSwitch();
+    scheduleStepSwitch(true);
   } else {
     renderAll();
     broadcastGameState();
@@ -995,7 +1018,8 @@ function showGameOver(text) {
   document.getElementById("game-over-banner").classList.remove("hidden");
 }
 
-function scheduleStepSwitch() {
+function scheduleStepSwitch(forceInternal = false) {
+  if (!forceInternal && !canControlCurrentTurn()) return;
   if (state.winner || state.isTransitioning) return;
   state.isTransitioning = true;
   state.bowAimTarget = null;
@@ -1090,7 +1114,7 @@ function handleCanvasClick(e) {
     ensureAudioCtx();
     startAdventureMusic();
   }
-  if (state.winner || state.isTransitioning) return;
+  if (!canControlCurrentTurn()) return;
   const cell = getGridCellFromMouse(e);
   if (!cell) return;
 
@@ -1123,7 +1147,7 @@ function handleCanvasDblClick(e) {
     ensureAudioCtx();
     startAdventureMusic();
   }
-  if (state.winner || state.isTransitioning) return;
+  if (!canControlCurrentTurn()) return;
   const cell = getGridCellFromMouse(e);
   if (!cell) return;
 
@@ -1195,7 +1219,7 @@ function handleCanvasDblClick(e) {
 }
 
 function handleCanvasMove(e) {
-  if (state.winner || state.isTransitioning) {
+  if (!canControlCurrentTurn()) {
     state.hoverPath = null;
     return;
   }
@@ -1501,7 +1525,7 @@ function buildTeamPanelHtml(teamId) {
 function populateTeamUnits(teamId) {
   const container = document.getElementById(`units-list-${teamId}`);
   if (!container) return;
-  const isActiveTeam = state.currentTeam === teamId;
+  const isActiveTeam = state.currentTeam === teamId && canControlCurrentTurn();
   container.innerHTML = "";
 
   for (const u of state.units.filter(item => item.owner === teamId)) {
@@ -1510,7 +1534,7 @@ function populateTeamUnits(teamId) {
     card.className = "unit-card" + (u.id === state.selectedUnitId && !isDead ? " selected" : "") + (isDead ? " dead" : "");
 
     card.ondblclick = () => {
-      if (!isDead && !state.isTransitioning && isActiveTeam) {
+      if (!isDead && isActiveTeam) {
         state.selectedUnitId = u.id;
         state.bowAimTarget = null;
         if (!isOnlineMode()) {
@@ -1625,7 +1649,7 @@ function renderHud() {
   if (!state || !state.units) return;
   document.getElementById("timer-val").textContent = state.timeLeft;
   document.getElementById("turn-info").textContent = `Крок #${state.stepNumber} — ${getTeamDisplayName(state.currentTeam)}`;
-  document.getElementById("end-turn-btn").disabled = state.isTransitioning || !!state.winner;
+  document.getElementById("end-turn-btn").disabled = !canControlCurrentTurn();
 
   renderSidePanels();
 
@@ -1638,7 +1662,9 @@ function renderHud() {
   const teamGold = state.gold[state.currentTeam] ?? 0;
   document.getElementById("shop-status").textContent = shopOpen
     ? `Магазин (${TEAM_META[state.currentTeam].label}) ВІДКРИТО`
-    : "Магазин недоступний";
+    : (isOnlineMode() && state.currentTeam !== lobbyState.role
+      ? `Хід: ${TEAM_META[state.currentTeam].label}`
+      : "Магазин недоступний");
 
   const weaponsEl = document.getElementById("shop-weapons-list");
   const armorEl = document.getElementById("shop-armor-list");
@@ -1691,19 +1717,28 @@ function getExpectedJoinOrder() {
   return lobbyState.mode === "online_1v3" ? TEAM_ORDER_1V3 : TEAM_ORDER_1V1;
 }
 
-function assignNextAvailableRole() {
-  const order = getExpectedJoinOrder();
-  for (const role of order) {
+function assignGuestRole() {
+  const guestOrder = getExpectedJoinOrder().filter(r => r !== "blue");
+  for (const role of guestOrder) {
     if (!lobbyState.names[role]) {
       return role;
     }
   }
-  return order[order.length - 1];
+  return guestOrder[0] || "red";
 }
 
 function setNetStatus(text) {
   const el = document.getElementById("net-status-line");
   if (el) el.textContent = text;
+  const nameStatusEl = document.getElementById("name-step-status");
+  if (nameStatusEl) nameStatusEl.textContent = text;
+}
+
+function showLobbyView(viewId) {
+  for (const id of ["mode-select-view", "hub-name-view", "player-name-view", "online-hub-view"]) {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle("hidden", id !== viewId);
+  }
 }
 
 function broadcastHubState() {
@@ -1734,11 +1769,11 @@ function handleIncomingNetworkMessage(msg, senderConn = null) {
   }
 
   if (msg.type === "JOIN_REQUEST") {
-    const order = getExpectedJoinOrder();
-    let assigned = msg.preferredRole;
-    if (!assigned || lobbyState.names[assigned]) {
-      assigned = order.find(r => !lobbyState.names[r]) || null;
-    }
+    const guestOrder = getExpectedJoinOrder().filter(r => r !== "blue");
+    let assigned = guestOrder.includes(msg.preferredRole) && !lobbyState.names[msg.preferredRole]
+      ? msg.preferredRole
+      : (guestOrder.find(r => !lobbyState.names[r]) || null);
+
     if (assigned && msg.playerName) {
       lobbyState.names[assigned] = msg.playerName;
       if (senderConn) {
@@ -1759,12 +1794,16 @@ function handleIncomingNetworkMessage(msg, senderConn = null) {
   }
 
   if (msg.type === "ROLE_ASSIGNED") {
-    if (msg.role) {
+    if (msg.role && msg.role !== "blue") {
       lobbyState.role = msg.role;
+      if (lobbyState.myNameConfirmed && lobbyState.myName) {
+        lobbyState.names[lobbyState.role] = lobbyState.myName;
+      }
     }
     if (msg.hubName) {
       lobbyState.hubName = msg.hubName;
     }
+    renderPlayerNameView();
     renderHubUi();
     return;
   }
@@ -1777,6 +1816,12 @@ function handleIncomingNetworkMessage(msg, senderConn = null) {
         if (msg.names[k]) lobbyState.names[k] = msg.names[k];
       }
     }
+    if (!lobbyState.isHost && !lobbyState.myNameConfirmed) {
+      lobbyState.role = assignGuestRole();
+      renderPlayerNameView();
+    } else if (!lobbyState.isHost && lobbyState.myNameConfirmed && lobbyState.myName) {
+      lobbyState.names[lobbyState.role] = lobbyState.myName;
+    }
     renderHubUi();
     if (msg.gameStarted && !lobbyState.gameStarted) {
       enterGameScreen(lobbyState.mode, true);
@@ -1786,10 +1831,56 @@ function handleIncomingNetworkMessage(msg, senderConn = null) {
 
   if (msg.type === "GAME_SYNC" && msg.state) {
     applyGameStateFromNetwork(msg.state);
+    if (lobbyState.isHost) {
+      guestConns.forEach(conn => {
+        if (conn && conn !== senderConn && conn.open) {
+          conn.send(msg);
+        }
+      });
+    }
   }
 }
 
+function connectGuestToHost(hostPeerId, roomId) {
+  if (!peerInstance || peerInstance.destroyed) return;
+  if (hostConn && hostConn.open) return;
+
+  const conn = peerInstance.connect(hostPeerId, { reliable: true });
+  hostConn = conn;
+
+  conn.on("open", () => {
+    if (guestRetryTimer) {
+      clearInterval(guestRetryTimer);
+      guestRetryTimer = null;
+    }
+    setNetStatus("Мережа: з'єднано з хабом");
+    if (lobbyState.myNameConfirmed && lobbyState.myName) {
+      conn.send({
+        type: "JOIN_REQUEST",
+        roomId,
+        preferredRole: lobbyState.role,
+        playerName: lobbyState.myName
+      });
+    }
+    conn.send({ type: "HUB_REQUEST_SYNC", roomId });
+  });
+
+  conn.on("data", data => handleIncomingNetworkMessage(data, conn));
+
+  conn.on("close", () => {
+    if (hostConn === conn) hostConn = null;
+  });
+
+  conn.on("error", () => {
+    setNetStatus("Мережа: очікування відповіді хоста...");
+  });
+}
+
 function initPeerNetworking(roomId, isHost) {
+  if (guestRetryTimer) {
+    clearInterval(guestRetryTimer);
+    guestRetryTimer = null;
+  }
   if (peerInstance) {
     try { peerInstance.destroy(); } catch (_) {}
     peerInstance = null;
@@ -1806,7 +1897,7 @@ function initPeerNetworking(roomId, isHost) {
   const myPeerId = isHost ? hostPeerId : `canyon_warriors_v1_${roomId}_${Math.random().toString(36).slice(2, 7)}`;
 
   try {
-    peerInstance = new Peer(myPeerId);
+    peerInstance = new Peer(myPeerId, PEER_CONFIG);
   } catch (_) {
     setNetStatus("Мережа: помилка ініціалізації з'єднання");
     return;
@@ -1818,23 +1909,15 @@ function initPeerNetworking(roomId, isHost) {
     if (isHost) {
       setNetStatus("Мережа: хаб готовий до підключення гравців");
     } else {
-      const conn = peerInstance.connect(hostPeerId, { reliable: true });
-      hostConn = conn;
-      conn.on("open", () => {
-        setNetStatus("Мережа: з'єднано з хабом");
-        const existingName = lobbyState.names[lobbyState.role];
-        if (existingName) {
-          conn.send({
-            type: "JOIN_REQUEST",
-            roomId,
-            preferredRole: lobbyState.role,
-            playerName: existingName
-          });
+      connectGuestToHost(hostPeerId, roomId);
+      guestRetryTimer = setInterval(() => {
+        if (hostConn && hostConn.open) {
+          clearInterval(guestRetryTimer);
+          guestRetryTimer = null;
+          return;
         }
-        conn.send({ type: "HUB_REQUEST_SYNC", roomId });
-      });
-      conn.on("data", data => handleIncomingNetworkMessage(data, conn));
-      conn.on("error", () => setNetStatus("Мережа: не вдалося з'єднатися з хостом"));
+        connectGuestToHost(hostPeerId, roomId);
+      }, 2500);
     }
   });
 
@@ -1853,8 +1936,12 @@ function initPeerNetworking(roomId, isHost) {
     conn.on("data", data => handleIncomingNetworkMessage(data, conn));
   });
 
-  peerInstance.on("error", () => {
-    setNetStatus("Мережа: перевірте інтернет-з'єднання або адресу сайту");
+  peerInstance.on("error", err => {
+    if (!isHost && err && err.type === "peer-unavailable") {
+      setNetStatus("Мережа: хост ще не відкрив кімнату, повторюємо...");
+      return;
+    }
+    setNetStatus("Мережа: перевірте інтернет-з'єднання");
   });
 }
 
@@ -1868,6 +1955,20 @@ function initHubChannel(roomId, isHost) {
   initPeerNetworking(roomId, isHost);
 }
 
+function renderPlayerNameView() {
+  const modeLabel = lobbyState.mode === "online_1v3" ? "1vs3" : "1vs1";
+  document.getElementById("player-step-title").textContent =
+    lobbyState.isHost ? `Крок 2: Ім'я (${modeLabel})` : `Вхід у лоббі (${modeLabel})`;
+
+  const infoEl = document.getElementById("player-step-hub-info");
+  infoEl.textContent = lobbyState.hubName
+    ? `Лоббі: ${lobbyState.hubName} (код: ${lobbyState.roomId})`
+    : `Код лоббі: ${lobbyState.roomId || ""}`;
+
+  document.getElementById("name-input-label").textContent =
+    `Введіть ім'я для команди «${TEAM_META[lobbyState.role].label}»:`;
+}
+
 function renderHubUi() {
   const order = getExpectedJoinOrder();
   document.getElementById("hub-title").textContent =
@@ -1875,8 +1976,8 @@ function renderHubUi() {
 
   const tagEl = document.getElementById("hub-tag-display");
   tagEl.textContent = lobbyState.hubName
-    ? `Тег / назва хабу: ${lobbyState.hubName} (код: ${lobbyState.roomId})`
-    : `Код хабу: ${lobbyState.roomId || ""}`;
+    ? `Лоббі: ${lobbyState.hubName} (код: ${lobbyState.roomId})`
+    : `Код лоббі: ${lobbyState.roomId || ""}`;
 
   const playersBox = document.getElementById("hub-players");
   playersBox.innerHTML = "";
@@ -1887,77 +1988,97 @@ function renderHubUi() {
     playersBox.appendChild(row);
   }
 
-  const alreadyConfirmed = Boolean(lobbyState.names[lobbyState.role]);
-  document.getElementById("name-entry-box").classList.toggle("hidden", alreadyConfirmed);
-  document.getElementById("name-input-label").textContent =
-    `Введіть ім'я (${TEAM_META[lobbyState.role].label}):`;
-
   const allJoined = order.every(r => Boolean(lobbyState.names[r]));
-  const canStart = allJoined && lobbyState.role === "blue";
+  const canStart = allJoined && lobbyState.isHost;
   document.getElementById("start-online-game-btn").disabled = !canStart;
 }
 
-function openOnlineHub(mode, asJoiner = false) {
+function startHostCreationFlow(mode) {
   lobbyState.mode = mode;
+  lobbyState.isHost = true;
+  lobbyState.roomId = createRoomId();
+  lobbyState.hubName = "";
+  lobbyState.role = "blue";
+  lobbyState.myName = "";
+  lobbyState.myNameConfirmed = false;
+  lobbyState.names = { blue: null, red: null, yellow: null, green: null };
   lobbyState.gameStarted = false;
 
-  if (asJoiner) {
-    lobbyState.roomId = getRoomIdFromUrl() || createRoomId();
-    lobbyState.hubName = getHubNameFromUrl();
-    lobbyState.role = assignNextAvailableRole();
-    document.getElementById("hub-create-box").classList.add("hidden");
-  } else {
-    lobbyState.roomId = createRoomId();
-    lobbyState.hubName = "";
-    lobbyState.role = "blue";
-    document.getElementById("hub-create-box").classList.remove("hidden");
-    document.getElementById("hub-name-input").value = "";
+  document.getElementById("name-step-mode-title").textContent =
+    mode === "online_1v3" ? "Крок 1: Назва лоббі (1vs3)" : "Крок 1: Назва лоббі (1vs1)";
+  document.getElementById("hub-name-input").value = "";
+
+  showLobbyView("hub-name-view");
+  document.getElementById("hub-name-input").focus();
+}
+
+function confirmHubNameStep() {
+  const hubInput = document.getElementById("hub-name-input");
+  const trimmedHub = hubInput.value.trim();
+  if (!trimmedHub) {
+    hubInput.focus();
+    return;
   }
 
+  lobbyState.hubName = trimmedHub;
   try {
     window.history.replaceState({}, "", getInviteUrl(lobbyState.roomId, lobbyState.mode, lobbyState.hubName));
   } catch (_) {}
 
-  initHubChannel(lobbyState.roomId, !asJoiner);
+  initHubChannel(lobbyState.roomId, true);
 
-  document.getElementById("mode-select-view").classList.add("hidden");
-  document.getElementById("online-hub-view").classList.remove("hidden");
   document.getElementById("player-name-input").value = "";
-  document.getElementById("copy-feedback").textContent = "";
-  renderHubUi();
-
-  if (!asJoiner) {
-    document.getElementById("hub-name-input").focus();
-  } else {
-    document.getElementById("player-name-input").focus();
-  }
+  renderPlayerNameView();
+  showLobbyView("player-name-view");
+  document.getElementById("player-name-input").focus();
 }
 
-function confirmPlayerName() {
-  const hubInput = document.getElementById("hub-name-input");
+function openGuestJoinFlow(mode) {
+  lobbyState.mode = mode;
+  lobbyState.isHost = false;
+  lobbyState.roomId = getRoomIdFromUrl() || createRoomId();
+  lobbyState.hubName = getHubNameFromUrl();
+  lobbyState.role = assignGuestRole();
+  lobbyState.myName = "";
+  lobbyState.myNameConfirmed = false;
+  lobbyState.names = { blue: null, red: null, yellow: null, green: null };
+  lobbyState.gameStarted = false;
+
+  initHubChannel(lobbyState.roomId, false);
+
+  document.getElementById("player-name-input").value = "";
+  renderPlayerNameView();
+  showLobbyView("player-name-view");
+  document.getElementById("player-name-input").focus();
+}
+
+function confirmPlayerNameStep() {
   const input = document.getElementById("player-name-input");
   const trimmedName = input.value.trim();
-  if (!trimmedName) return;
+  if (!trimmedName) {
+    input.focus();
+    return;
+  }
 
-  if (lobbyState.role === "blue" && hubInput && !hubInput.closest(".hidden")) {
-    const trimmedHub = hubInput.value.trim();
-    if (!trimmedHub) {
-      hubInput.focus();
-      return;
-    }
-    lobbyState.hubName = trimmedHub;
+  if (!lobbyState.isHost && lobbyState.names[lobbyState.role]) {
+    lobbyState.role = assignGuestRole();
+  }
+
+  lobbyState.myName = trimmedName;
+  lobbyState.myNameConfirmed = true;
+  lobbyState.names[lobbyState.role] = trimmedName;
+
+  if (lobbyState.isHost) {
     try {
       window.history.replaceState({}, "", getInviteUrl(lobbyState.roomId, lobbyState.mode, lobbyState.hubName));
     } catch (_) {}
   }
 
-  if (!lobbyState.names[lobbyState.role]) {
-    lobbyState.names[lobbyState.role] = trimmedName;
-  }
-
+  document.getElementById("copy-feedback").textContent = "";
   renderHubUi();
+  showLobbyView("online-hub-view");
 
-  if (hostConn && hostConn.open && lobbyState.role !== "blue") {
+  if (!lobbyState.isHost && hostConn && hostConn.open) {
     hostConn.send({
       type: "JOIN_REQUEST",
       roomId: lobbyState.roomId,
@@ -1970,10 +2091,6 @@ function confirmPlayerName() {
 
 function copyInviteLink() {
   if (!lobbyState.roomId) lobbyState.roomId = createRoomId();
-  const hubInput = document.getElementById("hub-name-input");
-  if (hubInput && hubInput.value.trim()) {
-    lobbyState.hubName = hubInput.value.trim();
-  }
   const url = getInviteUrl(lobbyState.roomId, lobbyState.mode, lobbyState.hubName);
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(url).catch(() => {});
@@ -1982,6 +2099,10 @@ function copyInviteLink() {
 }
 
 function enterGameScreen(mode, fromRemoteSync = false) {
+  if (guestRetryTimer) {
+    clearInterval(guestRetryTimer);
+    guestRetryTimer = null;
+  }
   lobbyState.mode = mode;
   lobbyState.gameStarted = true;
   document.getElementById("lobby-screen").classList.add("hidden");
@@ -1995,14 +2116,19 @@ function bindLobbyEvents() {
   const localBtn = document.getElementById("play-local-btn");
   const online1v1Btn = document.getElementById("play-online-1v1-btn");
   const online1v3Btn = document.getElementById("play-online-1v3-btn");
-  const backBtn = document.getElementById("back-to-menu-btn");
+  const backFromHubNameBtn = document.getElementById("back-from-hub-name-btn");
+  const confirmHubNameBtn = document.getElementById("confirm-hub-name-btn");
+  const hubNameInput = document.getElementById("hub-name-input");
+  const backFromPlayerNameBtn = document.getElementById("back-from-player-name-btn");
   const okBtn = document.getElementById("confirm-name-btn");
   const nameInput = document.getElementById("player-name-input");
+  const backToMenuBtn = document.getElementById("back-to-menu-btn");
   const copyBtn = document.getElementById("copy-invite-btn");
   const startOnlineBtn = document.getElementById("start-online-game-btn");
 
   if (localBtn) {
     localBtn.onclick = () => {
+      lobbyState.isHost = false;
       lobbyState.names = { blue: null, red: null, yellow: null, green: null };
       lobbyState.hubName = "";
       enterGameScreen("local", false);
@@ -2010,34 +2136,49 @@ function bindLobbyEvents() {
   }
 
   if (online1v1Btn) {
-    online1v1Btn.onclick = () => {
-      lobbyState.names = { blue: null, red: null, yellow: null, green: null };
-      openOnlineHub("online_1v1", false);
-    };
+    online1v1Btn.onclick = () => startHostCreationFlow("online_1v1");
   }
 
   if (online1v3Btn) {
-    online1v3Btn.onclick = () => {
-      lobbyState.names = { blue: null, red: null, yellow: null, green: null };
-      openOnlineHub("online_1v3", false);
+    online1v3Btn.onclick = () => startHostCreationFlow("online_1v3");
+  }
+
+  if (backFromHubNameBtn) {
+    backFromHubNameBtn.onclick = () => showLobbyView("mode-select-view");
+  }
+
+  if (confirmHubNameBtn) {
+    confirmHubNameBtn.onclick = confirmHubNameStep;
+  }
+
+  if (hubNameInput) {
+    hubNameInput.onkeydown = e => {
+      if (e.key === "Enter") confirmHubNameStep();
     };
   }
 
-  if (backBtn) {
-    backBtn.onclick = () => {
-      document.getElementById("online-hub-view").classList.add("hidden");
-      document.getElementById("mode-select-view").classList.remove("hidden");
+  if (backFromPlayerNameBtn) {
+    backFromPlayerNameBtn.onclick = () => {
+      if (lobbyState.isHost) {
+        showLobbyView("hub-name-view");
+      } else {
+        showLobbyView("mode-select-view");
+      }
     };
   }
 
   if (okBtn) {
-    okBtn.onclick = confirmPlayerName;
+    okBtn.onclick = confirmPlayerNameStep;
   }
 
   if (nameInput) {
     nameInput.onkeydown = e => {
-      if (e.key === "Enter") confirmPlayerName();
+      if (e.key === "Enter") confirmPlayerNameStep();
     };
+  }
+
+  if (backToMenuBtn) {
+    backToMenuBtn.onclick = () => showLobbyView("mode-select-view");
   }
 
   if (copyBtn) {
@@ -2052,7 +2193,7 @@ function bindLobbyEvents() {
 
   if (getRoomIdFromUrl()) {
     const urlMode = getModeFromUrl() === "online_1v3" ? "online_1v3" : "online_1v1";
-    openOnlineHub(urlMode, true);
+    openGuestJoinFlow(urlMode);
   }
 }
 
@@ -2077,7 +2218,7 @@ if (canvas) {
   canvas.addEventListener("dblclick", handleCanvasDblClick);
 }
 
-document.getElementById("end-turn-btn").addEventListener("click", scheduleStepSwitch);
+document.getElementById("end-turn-btn").addEventListener("click", () => scheduleStepSwitch(false));
 document.getElementById("restart-btn").addEventListener("click", () => initGame(false));
 document.getElementById("music-toggle-btn").addEventListener("click", toggleMusic);
 
@@ -2100,9 +2241,10 @@ setInterval(() => {
 
 setInterval(() => {
   if (!state || !state.units || state.winner || state.isTransitioning) return;
+  if (isOnlineMode() && lobbyState.role !== "blue") return;
   state.timeLeft -= 1;
   if (state.timeLeft <= 0) {
-    scheduleStepSwitch();
+    scheduleStepSwitch(true);
   } else {
     document.getElementById("timer-val").textContent = state.timeLeft;
   }

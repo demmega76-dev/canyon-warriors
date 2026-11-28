@@ -124,19 +124,14 @@ body {
   color: #cbd5e1;
 }
 
-.name-input-row {
-  display: flex;
-  gap: 8px;
-}
-
 #hub-name-input,
 #player-name-input {
-  flex: 1;
+  width: 100%;
   background: #0f172a;
   color: #f8fafc;
   border: 1px solid #475569;
   border-radius: 8px;
-  padding: 9px 12px;
+  padding: 10px 12px;
   font-size: 14px;
   user-select: text;
 }
@@ -144,7 +139,11 @@ body {
 .ok-btn {
   background: #22c55e;
   color: #052e16;
-  padding: 9px 16px;
+  padding: 10px 16px;
+}
+
+.ok-btn:hover {
+  background: #4ade80;
 }
 
 .net-status-line {

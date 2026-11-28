@@ -9,6 +9,7 @@
 </head>
 <body>
   <div id="lobby-screen" class="lobby-screen">
+    <!-- Крок 0: Вибір режиму -->
     <div id="mode-select-view" class="lobby-card">
       <h1>Каньйон Воїнів</h1>
       <p class="lobby-subtitle">Оберіть режим гри</p>
@@ -19,26 +20,44 @@
       </div>
     </div>
 
+    <!-- Крок 1 (для творця): Назва лоббі -->
+    <div id="hub-name-view" class="lobby-card hidden">
+      <div class="hub-header">
+        <h2 id="name-step-mode-title">Створення лоббі</h2>
+        <button id="back-from-hub-name-btn" class="mini-btn" type="button">Назад</button>
+      </div>
+      <div class="name-entry-box">
+        <label for="hub-name-input">Введіть назву або тег лоббі:</label>
+        <input id="hub-name-input" type="text" maxlength="24" placeholder="Наприклад: Каньйон-1 або #Arena" />
+      </div>
+      <button id="confirm-hub-name-btn" class="lobby-btn ok-btn" type="button">Далі</button>
+    </div>
+
+    <!-- Крок 2 (або крок 1 для гостя за посиланням): Ім'я гравця -->
+    <div id="player-name-view" class="lobby-card hidden">
+      <div class="hub-header">
+        <div>
+          <h2 id="player-step-title">Ім'я гравця</h2>
+          <div id="player-step-hub-info" class="hub-tag-display"></div>
+        </div>
+        <button id="back-from-player-name-btn" class="mini-btn" type="button">Назад</button>
+      </div>
+      <div class="name-entry-box">
+        <label id="name-input-label" for="player-name-input">Введіть ваше ім'я:</label>
+        <input id="player-name-input" type="text" maxlength="20" placeholder="Ваше ім'я..." />
+      </div>
+      <div id="name-step-status" class="net-status-line"></div>
+      <button id="confirm-name-btn" class="lobby-btn ok-btn" type="button">ОК</button>
+    </div>
+
+    <!-- Крок 3: Сам хаб -->
     <div id="online-hub-view" class="lobby-card hidden">
       <div class="hub-header">
         <div>
           <h2 id="hub-title">Онлайн-хаб</h2>
           <div id="hub-tag-display" class="hub-tag-display"></div>
         </div>
-        <button id="back-to-menu-btn" class="mini-btn" type="button">Назад</button>
-      </div>
-
-      <div id="hub-create-box" class="name-entry-box">
-        <label for="hub-name-input">Назва / тег хабу:</label>
-        <input id="hub-name-input" type="text" maxlength="24" placeholder="Наприклад: Каньйон-1 або #Arena" />
-      </div>
-
-      <div id="name-entry-box" class="name-entry-box">
-        <label id="name-input-label" for="player-name-input">Введіть ім'я:</label>
-        <div class="name-input-row">
-          <input id="player-name-input" type="text" maxlength="20" placeholder="Ваше ім'я..." />
-          <button id="confirm-name-btn" class="lobby-btn ok-btn" type="button">ОК</button>
-        </div>
+        <button id="back-to-menu-btn" class="mini-btn" type="button">В меню</button>
       </div>
 
       <div id="net-status-line" class="net-status-line">Статус мережі: підготовка...</div>
