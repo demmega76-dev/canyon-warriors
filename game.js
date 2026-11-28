@@ -112,12 +112,18 @@ const CASTLES_1V3 = {
   green: { x: MAP_W - 7, y: MAP_H - 7, size: 5 }
 };
 
-const PEER_CONFIG = {
+const PEER_OPTIONS = {
+  host: "0.peerjs.com",
+  port: 443,
+  path: "/",
+  secure: true,
+  debug: 1,
   config: {
     iceServers: [
       { urls: "stun:stun.l.google.com:19302" },
       { urls: "stun:stun1.l.google.com:19302" },
-      { urls: "stun:stun2.l.google.com:19302" }
+      { urls: "stun:stun2.l.google.com:19302" },
+      { urls: "stun:stun3.l.google.com:19302" }
     ]
   }
 };
@@ -138,6 +144,7 @@ let hubChannel = null;
 let peerInstance = null;
 let hostConn = null;
 let guestRetryTimer = null;
+let reconnectBackoffTimer = null;
 const guestConns = new Map();
 let state = {};
 const keysDown = new Set();
@@ -1760,6 +1767,19 @@ function broadcastHubState() {
   }
 }
 
+function sendGuestJoinIfReady() {
+  if (lobbyState.isHost) return;
+  if (!lobbyState.myNameConfirmed || !lobbyState.myName) return;
+  if (hostConn && hostConn.open) {
+    hostConn.send({
+      type: "JOIN_REQUEST",
+      roomId: lobbyState.roomId,
+      preferredRole: lobbyState.role,
+      playerName: lobbyState.myName
+    });
+  }
+}
+
 function handleIncomingNetworkMessage(msg, senderConn = null) {
   if (!msg || msg.roomId !== lobbyState.roomId) return;
 
@@ -1787,6 +1807,7 @@ function handleIncomingNetworkMessage(msg, senderConn = null) {
           mode: lobbyState.mode
         });
       }
+      setNetStatus(`Мережа: ${msg.playerName} (${TEAM_META[assigned].label}) у хабі`);
       renderHubUi();
       broadcastHubState();
     }
@@ -1816,11 +1837,14 @@ function handleIncomingNetworkMessage(msg, senderConn = null) {
         if (msg.names[k]) lobbyState.names[k] = msg.names[k];
       }
     }
-    if (!lobbyState.isHost && !lobbyState.myNameConfirmed) {
-      lobbyState.role = assignGuestRole();
-      renderPlayerNameView();
-    } else if (!lobbyState.isHost && lobbyState.myNameConfirmed && lobbyState.myName) {
-      lobbyState.names[lobbyState.role] = lobbyState.myName;
+    if (!lobbyState.isHost) {
+      if (!lobbyState.myNameConfirmed) {
+        lobbyState.role = assignGuestRole();
+        renderPlayerNameView();
+      } else if (lobbyState.myName) {
+        lobbyState.names[lobbyState.role] = lobbyState.myName;
+        sendGuestJoinIfReady();
+      }
     }
     renderHubUi();
     if (msg.gameStarted && !lobbyState.gameStarted) {
@@ -1842,44 +1866,49 @@ function handleIncomingNetworkMessage(msg, senderConn = null) {
 }
 
 function connectGuestToHost(hostPeerId, roomId) {
-  if (!peerInstance || peerInstance.destroyed) return;
+  if (!peerInstance || peerInstance.destroyed || !peerInstance.open) return;
   if (hostConn && hostConn.open) return;
 
-  const conn = peerInstance.connect(hostPeerId, { reliable: true });
-  hostConn = conn;
-
-  conn.on("open", () => {
-    if (guestRetryTimer) {
-      clearInterval(guestRetryTimer);
-      guestRetryTimer = null;
+  try {
+    if (hostConn) {
+      try { hostConn.close(); } catch (_) {}
+      hostConn = null;
     }
-    setNetStatus("Мережа: з'єднано з хабом");
-    if (lobbyState.myNameConfirmed && lobbyState.myName) {
-      conn.send({
-        type: "JOIN_REQUEST",
-        roomId,
-        preferredRole: lobbyState.role,
-        playerName: lobbyState.myName
-      });
-    }
-    conn.send({ type: "HUB_REQUEST_SYNC", roomId });
-  });
+    const conn = peerInstance.connect(hostPeerId, { reliable: true });
+    hostConn = conn;
 
-  conn.on("data", data => handleIncomingNetworkMessage(data, conn));
+    conn.on("open", () => {
+      if (guestRetryTimer) {
+        clearInterval(guestRetryTimer);
+        guestRetryTimer = null;
+      }
+      setNetStatus("Мережа: з'єднано з хабом");
+      sendGuestJoinIfReady();
+      conn.send({ type: "HUB_REQUEST_SYNC", roomId });
+    });
 
-  conn.on("close", () => {
-    if (hostConn === conn) hostConn = null;
-  });
+    conn.on("data", data => handleIncomingNetworkMessage(data, conn));
 
-  conn.on("error", () => {
-    setNetStatus("Мережа: очікування відповіді хоста...");
-  });
+    conn.on("close", () => {
+      if (hostConn === conn) hostConn = null;
+    });
+
+    conn.on("error", () => {
+      setNetStatus("Мережа: повторна спроба з'єднання з хабом...");
+    });
+  } catch (_) {
+    setNetStatus("Мережа: очікування каналу зв'язку...");
+  }
 }
 
 function initPeerNetworking(roomId, isHost) {
   if (guestRetryTimer) {
     clearInterval(guestRetryTimer);
     guestRetryTimer = null;
+  }
+  if (reconnectBackoffTimer) {
+    clearTimeout(reconnectBackoffTimer);
+    reconnectBackoffTimer = null;
   }
   if (peerInstance) {
     try { peerInstance.destroy(); } catch (_) {}
@@ -1897,33 +1926,34 @@ function initPeerNetworking(roomId, isHost) {
   const myPeerId = isHost ? hostPeerId : `canyon_warriors_v1_${roomId}_${Math.random().toString(36).slice(2, 7)}`;
 
   try {
-    peerInstance = new Peer(myPeerId, PEER_CONFIG);
+    peerInstance = new Peer(myPeerId, PEER_OPTIONS);
   } catch (_) {
-    setNetStatus("Мережа: помилка ініціалізації з'єднання");
+    setNetStatus("Мережа: помилка ініціалізації PeerJS");
     return;
   }
 
-  setNetStatus(isHost ? "Мережа: створення кімнати..." : "Мережа: підключення до хабу...");
+  setNetStatus(isHost ? "Мережа: створення хабу..." : "Мережа: підключення до хабу...");
 
   peerInstance.on("open", () => {
     if (isHost) {
       setNetStatus("Мережа: хаб готовий до підключення гравців");
+      broadcastHubState();
     } else {
+      setNetStatus("Мережа: пошук хабу...");
       connectGuestToHost(hostPeerId, roomId);
       guestRetryTimer = setInterval(() => {
         if (hostConn && hostConn.open) {
-          clearInterval(guestRetryTimer);
-          guestRetryTimer = null;
+          sendGuestJoinIfReady();
           return;
         }
         connectGuestToHost(hostPeerId, roomId);
-      }, 2500);
+      }, 2200);
     }
   });
 
   peerInstance.on("connection", conn => {
     conn.on("open", () => {
-      setNetStatus("Мережа: гравець підключився");
+      setNetStatus("Мережа: гравець підключився до каналу");
       conn.send({
         type: "HUB_SYNC",
         roomId: lobbyState.roomId,
@@ -1936,12 +1966,22 @@ function initPeerNetworking(roomId, isHost) {
     conn.on("data", data => handleIncomingNetworkMessage(data, conn));
   });
 
+  peerInstance.on("disconnected", () => {
+    setNetStatus("Мережа: зв'язок з брокером перервано, перепідключаємо...");
+    reconnectBackoffTimer = setTimeout(() => {
+      if (peerInstance && !peerInstance.destroyed) {
+        try { peerInstance.reconnect(); } catch (_) {}
+      }
+    }, 1500);
+  });
+
   peerInstance.on("error", err => {
-    if (!isHost && err && err.type === "peer-unavailable") {
-      setNetStatus("Мережа: хост ще не відкрив кімнату, повторюємо...");
+    const errType = err && err.type ? err.type : "unknown";
+    if (!isHost && errType === "peer-unavailable") {
+      setNetStatus("Мережа: хаб ще не відкрито або очікує (peer-unavailable)");
       return;
     }
-    setNetStatus("Мережа: перевірте інтернет-з'єднання");
+    setNetStatus(`Мережа: стан зв'язку (${errType})`);
   });
 }
 
@@ -2078,14 +2118,7 @@ function confirmPlayerNameStep() {
   renderHubUi();
   showLobbyView("online-hub-view");
 
-  if (!lobbyState.isHost && hostConn && hostConn.open) {
-    hostConn.send({
-      type: "JOIN_REQUEST",
-      roomId: lobbyState.roomId,
-      preferredRole: lobbyState.role,
-      playerName: trimmedName
-    });
-  }
+  sendGuestJoinIfReady();
   broadcastHubState();
 }
 
