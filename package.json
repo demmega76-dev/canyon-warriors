@@ -1,0 +1,6 @@
+{
+  "name": "canyon-server",
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
