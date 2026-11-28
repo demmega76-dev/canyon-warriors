@@ -5,6 +5,9 @@ const VIEW_H = 19;
 const TURN_SECONDS = 60;
 const MAX_MOVE = 10;
 
+const RELAY_BASE_URL = "https://ntfy.sh";
+const RELAY_PREFIX = "cw_arena_v2_";
+
 const grid = Array.from({ length: MAP_H }, () => new Uint8Array(MAP_W));
 const droppedGold = new Map();
 
@@ -112,21 +115,8 @@ const CASTLES_1V3 = {
   green: { x: MAP_W - 7, y: MAP_H - 7, size: 5 }
 };
 
-const PEER_OPTIONS = {
-  host: "0.peerjs.com",
-  port: 443,
-  path: "/",
-  secure: true,
-  debug: 1,
-  config: {
-    iceServers: [
-      { urls: "stun:stun.l.google.com:19302" },
-      { urls: "stun:stun1.l.google.com:19302" },
-      { urls: "stun:stun2.l.google.com:19302" },
-      { urls: "stun:stun3.l.google.com:19302" }
-    ]
-  }
-};
+const clientId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+const seenMessageIds = new Set();
 
 const lobbyState = {
   mode: "local",
@@ -141,11 +131,9 @@ const lobbyState = {
 };
 
 let hubChannel = null;
-let peerInstance = null;
-let hostConn = null;
-let guestRetryTimer = null;
-let reconnectBackoffTimer = null;
-const guestConns = new Map();
+let relayPollTimer = null;
+let relayHeartbeatTimer = null;
+let isPollingRelay = false;
 let state = {};
 const keysDown = new Set();
 
@@ -502,20 +490,33 @@ function applyGameStateFromNetwork(payload) {
   renderAll();
 }
 
+function sendRoomPacket(packet) {
+  if (!lobbyState.roomId) return;
+  const fullPacket = {
+    ...packet,
+    _pid: `${clientId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    _sender: clientId,
+    roomId: lobbyState.roomId
+  };
+  seenMessageIds.add(fullPacket._pid);
+
+  if (hubChannel) {
+    try { hubChannel.postMessage(fullPacket); } catch (_) {}
+  }
+
+  const topic = `${RELAY_PREFIX}${lobbyState.roomId}`;
+  fetch(`${RELAY_BASE_URL}/${topic}`, {
+    method: "POST",
+    body: JSON.stringify(fullPacket)
+  }).catch(() => {});
+}
+
 function broadcastGameState() {
   if (!isOnlineMode()) return;
-  const msg = {
+  sendRoomPacket({
     type: "GAME_SYNC",
-    roomId: lobbyState.roomId,
     state: serializeGameState()
-  };
-  if (hubChannel) hubChannel.postMessage(msg);
-  guestConns.forEach(conn => {
-    if (conn && conn.open) conn.send(msg);
   });
-  if (hostConn && hostConn.open) {
-    hostConn.send(msg);
-  }
 }
 
 function initGame(skipBroadcast = false) {
@@ -1750,41 +1751,39 @@ function showLobbyView(viewId) {
 
 function broadcastHubState() {
   if (!lobbyState.roomId) return;
-  const msg = {
+  sendRoomPacket({
     type: "HUB_SYNC",
-    roomId: lobbyState.roomId,
     mode: lobbyState.mode,
     hubName: lobbyState.hubName,
     names: { ...lobbyState.names },
     gameStarted: lobbyState.gameStarted
-  };
-  if (hubChannel) hubChannel.postMessage(msg);
-  guestConns.forEach(conn => {
-    if (conn && conn.open) conn.send(msg);
   });
-  if (hostConn && hostConn.open) {
-    hostConn.send(msg);
-  }
 }
 
 function sendGuestJoinIfReady() {
   if (lobbyState.isHost) return;
   if (!lobbyState.myNameConfirmed || !lobbyState.myName) return;
-  if (hostConn && hostConn.open) {
-    hostConn.send({
-      type: "JOIN_REQUEST",
-      roomId: lobbyState.roomId,
-      preferredRole: lobbyState.role,
-      playerName: lobbyState.myName
-    });
-  }
+  sendRoomPacket({
+    type: "JOIN_REQUEST",
+    preferredRole: lobbyState.role,
+    playerName: lobbyState.myName
+  });
 }
 
-function handleIncomingNetworkMessage(msg, senderConn = null) {
-  if (!msg || msg.roomId !== lobbyState.roomId) return;
+function handleIncomingNetworkMessage(msg) {
+  if (!msg || typeof msg !== "object") return;
+  if (msg._sender && msg._sender === clientId) return;
+  if (msg._pid && seenMessageIds.has(msg._pid)) return;
+  if (msg._pid) seenMessageIds.add(msg._pid);
+  if (!lobbyState.roomId || msg.roomId !== lobbyState.roomId) return;
 
   if (msg.type === "HUB_REQUEST_SYNC") {
-    broadcastHubState();
+    if (lobbyState.isHost) {
+      broadcastHubState();
+      if (lobbyState.gameStarted && state && state.units) {
+        broadcastGameState();
+      }
+    }
     return;
   }
 
@@ -1796,36 +1795,12 @@ function handleIncomingNetworkMessage(msg, senderConn = null) {
 
     if (assigned && msg.playerName) {
       lobbyState.names[assigned] = msg.playerName;
-      if (senderConn) {
-        senderConn.peerRole = assigned;
-        guestConns.set(assigned, senderConn);
-        senderConn.send({
-          type: "ROLE_ASSIGNED",
-          roomId: lobbyState.roomId,
-          role: assigned,
-          hubName: lobbyState.hubName,
-          mode: lobbyState.mode
-        });
-      }
-      setNetStatus(`Мережа: ${msg.playerName} (${TEAM_META[assigned].label}) у хабі`);
+      setNetStatus(`Мережа: ${msg.playerName} (${TEAM_META[assigned].label}) приєднався`);
       renderHubUi();
-      broadcastHubState();
-    }
-    return;
-  }
-
-  if (msg.type === "ROLE_ASSIGNED") {
-    if (msg.role && msg.role !== "blue") {
-      lobbyState.role = msg.role;
-      if (lobbyState.myNameConfirmed && lobbyState.myName) {
-        lobbyState.names[lobbyState.role] = lobbyState.myName;
+      if (lobbyState.isHost) {
+        broadcastHubState();
       }
     }
-    if (msg.hubName) {
-      lobbyState.hubName = msg.hubName;
-    }
-    renderPlayerNameView();
-    renderHubUi();
     return;
   }
 
@@ -1834,7 +1809,9 @@ function handleIncomingNetworkMessage(msg, senderConn = null) {
     if (msg.hubName) lobbyState.hubName = msg.hubName;
     if (msg.names) {
       for (const k of Object.keys(msg.names)) {
-        if (msg.names[k]) lobbyState.names[k] = msg.names[k];
+        if (msg.names[k]) {
+          lobbyState.names[k] = msg.names[k];
+        }
       }
     }
     if (!lobbyState.isHost) {
@@ -1843,9 +1820,9 @@ function handleIncomingNetworkMessage(msg, senderConn = null) {
         renderPlayerNameView();
       } else if (lobbyState.myName) {
         lobbyState.names[lobbyState.role] = lobbyState.myName;
-        sendGuestJoinIfReady();
       }
     }
+    setNetStatus("Мережа: з'єднано з кімнатою");
     renderHubUi();
     if (msg.gameStarted && !lobbyState.gameStarted) {
       enterGameScreen(lobbyState.mode, true);
@@ -1855,144 +1832,79 @@ function handleIncomingNetworkMessage(msg, senderConn = null) {
 
   if (msg.type === "GAME_SYNC" && msg.state) {
     applyGameStateFromNetwork(msg.state);
+  }
+}
+
+async function pollRelayOnce() {
+  if (!lobbyState.roomId || isPollingRelay) return;
+  isPollingRelay = true;
+  try {
+    const topic = `${RELAY_PREFIX}${lobbyState.roomId}`;
+    const res = await fetch(`${RELAY_BASE_URL}/${topic}/json?poll=1&since=5m`, {
+      cache: "no-store"
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const rawText = await res.text();
+    const lines = rawText.split("\n").filter(Boolean);
+    for (const line of lines) {
+      try {
+        const envelope = JSON.parse(line);
+        if (envelope && envelope.event === "message" && typeof envelope.message === "string") {
+          const parsed = JSON.parse(envelope.message);
+          handleIncomingNetworkMessage(parsed);
+        }
+      } catch (_) {}
+    }
     if (lobbyState.isHost) {
-      guestConns.forEach(conn => {
-        if (conn && conn !== senderConn && conn.open) {
-          conn.send(msg);
-        }
-      });
-    }
-  }
-}
-
-function connectGuestToHost(hostPeerId, roomId) {
-  if (!peerInstance || peerInstance.destroyed || !peerInstance.open) return;
-  if (hostConn && hostConn.open) return;
-
-  try {
-    if (hostConn) {
-      try { hostConn.close(); } catch (_) {}
-      hostConn = null;
-    }
-    const conn = peerInstance.connect(hostPeerId, { reliable: true });
-    hostConn = conn;
-
-    conn.on("open", () => {
-      if (guestRetryTimer) {
-        clearInterval(guestRetryTimer);
-        guestRetryTimer = null;
-      }
-      setNetStatus("Мережа: з'єднано з хабом");
-      sendGuestJoinIfReady();
-      conn.send({ type: "HUB_REQUEST_SYNC", roomId });
-    });
-
-    conn.on("data", data => handleIncomingNetworkMessage(data, conn));
-
-    conn.on("close", () => {
-      if (hostConn === conn) hostConn = null;
-    });
-
-    conn.on("error", () => {
-      setNetStatus("Мережа: повторна спроба з'єднання з хабом...");
-    });
-  } catch (_) {
-    setNetStatus("Мережа: очікування каналу зв'язку...");
-  }
-}
-
-function initPeerNetworking(roomId, isHost) {
-  if (guestRetryTimer) {
-    clearInterval(guestRetryTimer);
-    guestRetryTimer = null;
-  }
-  if (reconnectBackoffTimer) {
-    clearTimeout(reconnectBackoffTimer);
-    reconnectBackoffTimer = null;
-  }
-  if (peerInstance) {
-    try { peerInstance.destroy(); } catch (_) {}
-    peerInstance = null;
-  }
-  hostConn = null;
-  guestConns.clear();
-
-  if (typeof Peer === "undefined") {
-    setNetStatus("Мережа: локальний режим (PeerJS не завантажено)");
-    return;
-  }
-
-  const hostPeerId = `canyon_warriors_v1_${roomId}_blue`;
-  const myPeerId = isHost ? hostPeerId : `canyon_warriors_v1_${roomId}_${Math.random().toString(36).slice(2, 7)}`;
-
-  try {
-    peerInstance = new Peer(myPeerId, PEER_OPTIONS);
-  } catch (_) {
-    setNetStatus("Мережа: помилка ініціалізації PeerJS");
-    return;
-  }
-
-  setNetStatus(isHost ? "Мережа: створення хабу..." : "Мережа: підключення до хабу...");
-
-  peerInstance.on("open", () => {
-    if (isHost) {
-      setNetStatus("Мережа: хаб готовий до підключення гравців");
-      broadcastHubState();
+      setNetStatus("Мережа: хаб онлайн — чекаємо гравців");
+    } else if (lobbyState.names.blue) {
+      setNetStatus("Мережа: з'єднано з хостом");
     } else {
-      setNetStatus("Мережа: пошук хабу...");
-      connectGuestToHost(hostPeerId, roomId);
-      guestRetryTimer = setInterval(() => {
-        if (hostConn && hostConn.open) {
-          sendGuestJoinIfReady();
-          return;
-        }
-        connectGuestToHost(hostPeerId, roomId);
-      }, 2200);
+      setNetStatus("Мережа: підключено до каналу кімнати");
     }
-  });
-
-  peerInstance.on("connection", conn => {
-    conn.on("open", () => {
-      setNetStatus("Мережа: гравець підключився до каналу");
-      conn.send({
-        type: "HUB_SYNC",
-        roomId: lobbyState.roomId,
-        mode: lobbyState.mode,
-        hubName: lobbyState.hubName,
-        names: { ...lobbyState.names },
-        gameStarted: lobbyState.gameStarted
-      });
-    });
-    conn.on("data", data => handleIncomingNetworkMessage(data, conn));
-  });
-
-  peerInstance.on("disconnected", () => {
-    setNetStatus("Мережа: зв'язок з брокером перервано, перепідключаємо...");
-    reconnectBackoffTimer = setTimeout(() => {
-      if (peerInstance && !peerInstance.destroyed) {
-        try { peerInstance.reconnect(); } catch (_) {}
-      }
-    }, 1500);
-  });
-
-  peerInstance.on("error", err => {
-    const errType = err && err.type ? err.type : "unknown";
-    if (!isHost && errType === "peer-unavailable") {
-      setNetStatus("Мережа: хаб ще не відкрито або очікує (peer-unavailable)");
-      return;
-    }
-    setNetStatus(`Мережа: стан зв'язку (${errType})`);
-  });
+  } catch (_) {
+    setNetStatus("Мережа: резервний зв'язок (перевірте доступ до інтернету)");
+  } finally {
+    isPollingRelay = false;
+  }
 }
 
-function initHubChannel(roomId, isHost) {
-  if (hubChannel) hubChannel.close();
+function startRoomTransport(roomId, isHost) {
+  if (hubChannel) {
+    try { hubChannel.close(); } catch (_) {}
+    hubChannel = null;
+  }
+  if (relayPollTimer) {
+    clearInterval(relayPollTimer);
+    relayPollTimer = null;
+  }
+  if (relayHeartbeatTimer) {
+    clearInterval(relayHeartbeatTimer);
+    relayHeartbeatTimer = null;
+  }
+
   if ("BroadcastChannel" in window) {
     hubChannel = new BroadcastChannel(`canyon_hub_${roomId}`);
-    hubChannel.onmessage = event => handleIncomingNetworkMessage(event.data, null);
-    hubChannel.postMessage({ type: "HUB_REQUEST_SYNC", roomId });
+    hubChannel.onmessage = event => handleIncomingNetworkMessage(event.data);
   }
-  initPeerNetworking(roomId, isHost);
+
+  setNetStatus(isHost ? "Мережа: запускаємо кімнату..." : "Мережа: підключення до кімнати...");
+  pollRelayOnce();
+  sendRoomPacket({ type: "HUB_REQUEST_SYNC" });
+
+  relayPollTimer = setInterval(() => {
+    pollRelayOnce();
+  }, 1300);
+
+  relayHeartbeatTimer = setInterval(() => {
+    if (lobbyState.isHost) {
+      broadcastHubState();
+    } else if (lobbyState.myNameConfirmed && lobbyState.myName) {
+      sendGuestJoinIfReady();
+    }
+  }, 3000);
 }
 
 function renderPlayerNameView() {
@@ -2065,7 +1977,7 @@ function confirmHubNameStep() {
     window.history.replaceState({}, "", getInviteUrl(lobbyState.roomId, lobbyState.mode, lobbyState.hubName));
   } catch (_) {}
 
-  initHubChannel(lobbyState.roomId, true);
+  startRoomTransport(lobbyState.roomId, true);
 
   document.getElementById("player-name-input").value = "";
   renderPlayerNameView();
@@ -2084,7 +1996,7 @@ function openGuestJoinFlow(mode) {
   lobbyState.names = { blue: null, red: null, yellow: null, green: null };
   lobbyState.gameStarted = false;
 
-  initHubChannel(lobbyState.roomId, false);
+  startRoomTransport(lobbyState.roomId, false);
 
   document.getElementById("player-name-input").value = "";
   renderPlayerNameView();
@@ -2118,8 +2030,11 @@ function confirmPlayerNameStep() {
   renderHubUi();
   showLobbyView("online-hub-view");
 
-  sendGuestJoinIfReady();
-  broadcastHubState();
+  if (lobbyState.isHost) {
+    broadcastHubState();
+  } else {
+    sendGuestJoinIfReady();
+  }
 }
 
 function copyInviteLink() {
@@ -2132,10 +2047,6 @@ function copyInviteLink() {
 }
 
 function enterGameScreen(mode, fromRemoteSync = false) {
-  if (guestRetryTimer) {
-    clearInterval(guestRetryTimer);
-    guestRetryTimer = null;
-  }
   lobbyState.mode = mode;
   lobbyState.gameStarted = true;
   document.getElementById("lobby-screen").classList.add("hidden");

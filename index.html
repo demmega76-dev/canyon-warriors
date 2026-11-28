@@ -5,11 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Каньйон Воїнів</title>
   <link rel="stylesheet" href="style.css" />
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
   <div id="lobby-screen" class="lobby-screen">
-    <!-- Крок 0: Вибір режиму -->
     <div id="mode-select-view" class="lobby-card">
       <h1>Каньйон Воїнів</h1>
       <p class="lobby-subtitle">Оберіть режим гри</p>
@@ -20,7 +18,6 @@
       </div>
     </div>
 
-    <!-- Крок 1 (для творця): Назва лоббі -->
     <div id="hub-name-view" class="lobby-card hidden">
       <div class="hub-header">
         <h2 id="name-step-mode-title">Створення лоббі</h2>
@@ -33,7 +30,6 @@
       <button id="confirm-hub-name-btn" class="lobby-btn ok-btn" type="button">Далі</button>
     </div>
 
-    <!-- Крок 2 (або крок 1 для гостя за посиланням): Ім'я гравця -->
     <div id="player-name-view" class="lobby-card hidden">
       <div class="hub-header">
         <div>
@@ -50,7 +46,6 @@
       <button id="confirm-name-btn" class="lobby-btn ok-btn" type="button">ОК</button>
     </div>
 
-    <!-- Крок 3: Сам хаб -->
     <div id="online-hub-view" class="lobby-card hidden">
       <div class="hub-header">
         <div>
